@@ -4,6 +4,7 @@ import * as db from './store.js';
 import { S, STATUSES, STATUS_LABEL, PRIORITY_LABEL, PROJECT_STATUS_LABEL, isClosed, alive, active, get, settings } from './store.js';
 import { search, snippet, highlight } from './search.js';
 import { renderMarkdown, toggleLine } from './markdown.js';
+import { attachEditor } from './editor.js';
 import { modal, confirmBox, pick, toast } from './ui.js';
 
 export const APP_VERSION = '1.0.0';
@@ -33,8 +34,10 @@ function buildShell() {
   els.top = h('header', { class: 'topbar' },
     els.title,
     h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Tìm kiếm (Ctrl+K)', title: 'Tìm kiếm (Ctrl+K)', onclick: () => go('#/search') }, svg(ICON.search)),
+    els.themeBtn = h('button', { class: 'icon-btn', type: 'button', onclick: cycleTheme }),
     h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Cài đặt', title: 'Cài đặt', onclick: () => go('#/settings') }, svg(ICON.gear)),
   );
+  updateThemeBtn();
   els.nav = h('nav', { class: 'nav', 'aria-label': 'Điều hướng chính' }, navItems.map(([v, label, icon]) => v === 'capture'
     ? h('button', { class: 'nav-capture', type: 'button', 'aria-label': 'Ghi nhanh', title: 'Ghi nhanh (Alt+N)', onclick: openCapture }, svg(icon))
     : h('a', { class: 'nav-item', href: '#/' + v, dataset: { view: v } }, svg(icon), h('span', null, label), h('b', { class: 'nav-badge', hidden: true }))));
@@ -61,6 +64,7 @@ function back() {
 const openRec = rec => go(`#/${ROUTE_OF[rec.type]}/${rec.id}`);
 
 function render() {
+  if (!document.activeElement || !document.activeElement.matches("textarea.body-input")) document.documentElement.classList.remove("kb-edit");
   const r = parseHash();
   if (r.view === 'capture') { history.replaceState(null, '', '#/today'); render(); openCapture(); return; }
   state.view = r.view; state.id = r.id;
@@ -145,6 +149,9 @@ const ICON = {
   check: 'M5 12l5 5 9-10',
   toTask: 'M4 12h11M11 6l6 6-6 6M20 5v14',
   logo: 'M5 4h10l4 4v12H5zM8 12l3 3 5-6',
+  sun: 'M12 8a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4',
+  moon: 'M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z',
+  auto: 'M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18zM12 3v18',
 };
 
 function empty(title, sub) { return h('div', { class: 'empty' }, h('p', { class: 'empty-title' }, title), sub && h('p', { class: 'empty-sub' }, sub)); }
@@ -588,7 +595,7 @@ const LIST_VIEWS = {
 };
 
 // Bỏ ký hiệu Markdown khi hiện đoạn trích
-const plain = s => (s || '').split('\n').map(l => l.replace(/^\s*(#{1,3}\s+|[-*]\s+(\[[ xX]\]\s*)?|\d+[.)]\s+)/, '')).join(' ').replace(/\*\*|`/g, '');
+const plain = s => (s || '').split('\n').map(l => l.replace(/^\s*(>\s?)*(\[!\w+\]\s*)?(#{1,3}\s+|[-*+]\s+(\[[ xX]\]\s*)?|\d+[.)]\s+)?/, '').replace(/^\s*([-*_])(\s*\1){2,}\s*$/, '')).filter(Boolean).join(' · ').replace(/\*+|~~|`/g, '');
 const allRecs = () => [...S.notes.values(), ...S.tasks.values(), ...S.projects.values()];
 const isInboxNote = n => !n.projectId && !(n.tags || []).length;
 const PRIO_ORDER = { high: 0, medium: 1, low: 2 };
@@ -649,14 +656,15 @@ const DETAIL_VIEWS = {
     const bodyWrap = h('div', { class: 'note-body' });
     let ta;
     const showBody = () => {
+      document.documentElement.classList.remove('kb-edit');
       clear(bodyWrap);
       const cur = get('note', n.id);
       const body = ta ? ta.value : cur.body;
       if (mode === 'edit') {
-        ta = autoGrow(h('textarea', { class: 'body-input', placeholder: 'Nội dung… Hỗ trợ **đậm**, *nghiêng*, - danh sách, - [ ] checklist', 'aria-label': 'Nội dung' }));
+        ta = autoGrow(h('textarea', { class: 'body-input', placeholder: 'Nội dung… Dùng thanh công cụ bên dưới để đậm, gạch đầu dòng, checklist…', 'aria-label': 'Nội dung' }));
         ta.value = body;
         ta.addEventListener('input', () => save({ body: ta.value }));
-        bodyWrap.append(ta);
+        bodyWrap.append(ta, attachEditor(ta));
       } else {
         ta = null;
         const md = renderMarkdown(body, { onToggle: (idx, done) => { const nb = toggleLine(get('note', n.id).body, idx, done); db.update('note', n.id, { body: nb }); } });
@@ -854,7 +862,24 @@ async function importFile(file) {
 }
 
 // ---------- Khởi động ----------
+const THEME_NEXT = { auto: 'light', light: 'dark', dark: 'auto' };
+const THEME_LABEL = { auto: 'Theo máy', light: 'Sáng', dark: 'Tối' };
+async function cycleTheme() {
+  const next = THEME_NEXT[settings.theme || 'auto'];
+  await db.setSetting('theme', next);
+  applyTheme();
+  toast('Giao diện: ' + THEME_LABEL[next]);
+  if (state.view === 'settings') render();
+}
+function updateThemeBtn() {
+  const b = els.themeBtn; if (!b) return;
+  const t = settings.theme || 'auto';
+  const lbl = `Giao diện: ${THEME_LABEL[t]} (bấm để đổi)`;
+  b.setAttribute('aria-label', lbl); b.title = lbl;
+  clear(b).appendChild(svg(t === 'light' ? ICON.sun : t === 'dark' ? ICON.moon : ICON.auto));
+}
 function applyTheme() {
+  updateThemeBtn();
   const t = settings.theme || 'auto';
   if (t === 'auto') document.documentElement.removeAttribute('data-theme'); else document.documentElement.dataset.theme = t;
   const dark = t === 'dark' || (t === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
